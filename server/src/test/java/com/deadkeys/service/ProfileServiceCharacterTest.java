@@ -9,29 +9,32 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 
 class ProfileServiceCharacterTest {
   private ProfileStore store;
   private ProfileService service;
   private Profile profile;
+  private ProfileService.Account account;
 
   @BeforeEach
   void setup() {
-    store = mock(ProfileStore.class);
-    service = new ProfileService(store, "", 0, 50);
     profile = new Profile("uid-1", "tester");
     profile.stats.totalCoins = 4_000;
+    store = StoredProfile.storeHolding(profile);
+    service = new ProfileService(store, "", 0, 50);
+    account = StoredProfile.accountOf(profile);
   }
 
   @Test
   void buyingCosmeticDeductsCoinsAndAddsOwnership() {
-    service.buyCosmetic(profile, "outfit-neon"); // costs 2600
+    service.buyCosmetic(account, "outfit-neon"); // costs 2600
 
     assertEquals(1_400, profile.stats.totalCoins);
     assertTrue(profile.cosmetics.contains("outfit-neon"));
-    verify(store).save(profile);
+    verify(store).updateProfile(eq("uid-1"), any());
   }
 
   @Test
@@ -42,11 +45,11 @@ class ProfileServiceCharacterTest {
 
   @Test
   void freeMeteorStarterCanBeEquippedWithoutProfileBackfill() {
-    service.equipCharacter(profile, "warm", "buzz", "charcoal", "star-ready", "outfit-orbit-cadet", "accessory-none");
+    service.equipCharacter(account, "warm", "buzz", "charcoal", "star-ready", "outfit-orbit-cadet", "accessory-none");
 
     assertEquals("star-ready", profile.character.expression);
     assertEquals("outfit-orbit-cadet", profile.character.outfit);
-    verify(store).save(profile);
+    verify(store).updateProfile(eq("uid-1"), any());
   }
 
   @Test
@@ -54,21 +57,21 @@ class ProfileServiceCharacterTest {
     // Regression: the Meteor Mania default face ("first-light") and the family
     // "alien" skin were missing from the server catalog, so equipping any outfit
     // in Meteor Mania failed with "unknown expression".
-    service.equipCharacter(profile, "alien", "buzz", "charcoal", "first-light", "outfit-orbit-cadet", "accessory-none");
+    service.equipCharacter(account, "alien", "buzz", "charcoal", "first-light", "outfit-orbit-cadet", "accessory-none");
 
     assertEquals("alien", profile.character.skinTone);
     assertEquals("first-light", profile.character.expression);
     assertEquals("outfit-orbit-cadet", profile.character.outfit);
-    verify(store).save(profile);
+    verify(store).updateProfile(eq("uid-1"), any());
   }
 
   @Test
   void signalHoodieMustBePurchased() {
-    service.buyCosmetic(profile, "outfit-hoodie");
+    service.buyCosmetic(account, "outfit-hoodie");
 
     assertEquals(3_200, profile.stats.totalCoins);
     assertTrue(profile.cosmetics.contains("outfit-hoodie"));
-    verify(store).save(profile);
+    verify(store).updateProfile(eq("uid-1"), any());
   }
 
   @Test
@@ -76,7 +79,7 @@ class ProfileServiceCharacterTest {
     profile.cosmetics.add("outfit-neon");
     profile.cosmetics.add("accessory-goggles");
 
-    service.equipCharacter(profile, "deep", "mohawk", "cyan", "blood-rush", "outfit-neon", "accessory-goggles");
+    service.equipCharacter(account, "deep", "mohawk", "cyan", "blood-rush", "outfit-neon", "accessory-goggles");
 
     assertEquals("deep", profile.character.skinTone);
     assertEquals("mohawk", profile.character.hair);
@@ -84,7 +87,7 @@ class ProfileServiceCharacterTest {
     assertEquals("blood-rush", profile.character.expression);
     assertEquals("outfit-neon", profile.character.outfit);
     assertEquals("accessory-goggles", profile.character.accessory);
-    verify(store).save(profile);
+    verify(store).updateProfile(eq("uid-1"), any());
   }
 
   @Test
@@ -92,7 +95,7 @@ class ProfileServiceCharacterTest {
     assertThrows(
         BadRequestException.class,
         () -> service.equipCharacter(
-            profile, "warm", "buzz", "charcoal", "last-light", "outfit-inferno", "accessory-none"));
+            account, "warm", "buzz", "charcoal", "last-light", "outfit-inferno", "accessory-none"));
   }
 
   @Test
@@ -100,6 +103,6 @@ class ProfileServiceCharacterTest {
     assertThrows(
         BadRequestException.class,
         () -> service.equipCharacter(
-            profile, "warm", "buzz", "charcoal", "possessed", "outfit-field", "accessory-none"));
+            account, "warm", "buzz", "charcoal", "possessed", "outfit-field", "accessory-none"));
   }
 }

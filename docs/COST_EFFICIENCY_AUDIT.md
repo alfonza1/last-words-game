@@ -255,11 +255,13 @@ Each user currently has:
 
 The application reads and writes the full profile aggregate for mutations. That is acceptable while the document remains small. Splitting every field into normalized tables, adding Redis, or introducing event sourcing would increase complexity and likely cost more than it saves.
 
+Simultaneous writes to one profile are safe: every change goes through `ProfileStore.updateProfile`, which reads, checks, and saves the row in one transaction while holding its row lock (`SELECT … FOR UPDATE`). This needs no schema change or retries, and only requests for the same account wait for each other. Loads that change nothing take no lock. Never save a profile that was loaded outside that method.
+
 **Recommendation**
 
 - Keep the current aggregate until profile payload size or write contention becomes measurable.
 - Add a lightweight profile-size metric or periodic query before considering a redesign.
-- Revisit only if typical profile JSON becomes large, concurrent writes are lost, or specific fields need indexed queries.
+- Revisit only if typical profile JSON becomes large, requests for one account visibly queue on its row lock, or specific fields need indexed queries.
 
 **Code evidence**
 
