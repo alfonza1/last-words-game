@@ -15,7 +15,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -28,9 +29,9 @@ class ProfileServiceGuestImportTest {
 
   @BeforeEach
   void setup() {
-    store = mock(ProfileStore.class);
-    service = new ProfileService(store, "", 0, 50);
     profile = new Profile("uid-1", "account-name");
+    store = StoredProfile.storeHolding(profile);
+    service = new ProfileService(store, "", 0, 50);
   }
 
   @Test
@@ -73,7 +74,8 @@ class ProfileServiceGuestImportTest {
         .thenReturn(new ProfileStore.EnsuredProfile(profile, true))
         .thenReturn(new ProfileStore.EnsuredProfile(profile, false));
 
-    ProfileService.ProfileBootstrap first = service.bootstrapProfile("uid-1", "account-name", "player@example.com", guest);
+    ProfileService.ProfileBootstrap first = service.bootstrapProfile(
+        new ProfileService.Account("uid-1", "account-name", "player@example.com"), guest);
     assertTrue(first.created());
     assertTrue(first.imported());
     assertEquals("account-name", profile.name);
@@ -99,11 +101,12 @@ class ProfileServiceGuestImportTest {
     assertEquals("accessory-none", profile.character.accessory);
     assertTrue(profile.guestProgressImported);
 
-    ProfileService.ProfileBootstrap second = service.bootstrapProfile("uid-1", "account-name", "player@example.com", guest);
+    ProfileService.ProfileBootstrap second = service.bootstrapProfile(
+        new ProfileService.Account("uid-1", "account-name", "player@example.com"), guest);
     assertFalse(second.created());
     assertFalse(second.imported());
     assertEquals(275, profile.stats.totalCoins);
-    verify(store, times(1)).save(profile);
+    verify(store, times(1)).updateProfile(eq("uid-1"), any());
   }
 
   @Test
@@ -119,13 +122,14 @@ class ProfileServiceGuestImportTest {
     when(store.ensureProfile("uid-1", "account-name", null))
         .thenReturn(new ProfileStore.EnsuredProfile(profile, false));
 
-    ProfileService.ProfileBootstrap result = service.bootstrapProfile("uid-1", "account-name", null, guest);
+    ProfileService.ProfileBootstrap result = service.bootstrapProfile(
+        new ProfileService.Account("uid-1", "account-name", null), guest);
 
     assertFalse(result.created());
     assertFalse(result.imported());
     assertEquals(500, profile.stats.totalCoins);
     assertFalse(profile.maps.contains("city"));
-    verify(store, never()).save(profile);
+    verify(store, never()).updateProfile(eq("uid-1"), any());
   }
 
   @Test
@@ -138,13 +142,14 @@ class ProfileServiceGuestImportTest {
         .thenReturn(new ProfileStore.EnsuredProfile(profile, false));
 
     ProfileService.ProfileBootstrap result =
-        service.bootstrapProfile("uid-1", "account-name", "player@example.com", null);
+        service.bootstrapProfile(
+        new ProfileService.Account("uid-1", "account-name", "player@example.com"), null);
 
     assertFalse(result.created());
     assertFalse(result.imported());
     assertEquals("player@example.com", profile.email);
     assertEquals(500, profile.stats.totalCoins);
-    verify(store, times(1)).save(profile);
+    verify(store, times(1)).updateProfile(eq("uid-1"), any());
   }
 
   @Test
@@ -172,7 +177,8 @@ class ProfileServiceGuestImportTest {
     when(store.ensureProfile("uid-1", "account-name", "player@example.com"))
         .thenReturn(new ProfileStore.EnsuredProfile(profile, true));
 
-    assertTrue(service.bootstrapProfile("uid-1", "account-name", "player@example.com", guest).imported());
+    assertTrue(service.bootstrapProfile(
+        new ProfileService.Account("uid-1", "account-name", "player@example.com"), guest).imported());
     assertEquals(5_000_000, profile.stats.bestScore);
     assertEquals(35_000_000, profile.stats.totalCoins);
     assertEquals(100, profile.stats.bestAccuracy);
