@@ -13,12 +13,14 @@ import { drawGame } from '../game/render';
 import { getMap } from '../data/maps';
 import { powerupsForFamilyMode } from '../theme/meteorMania';
 import { audio } from '../lib/audio';
+import { createRunId } from '../lib/utils';
 import { useGameLoop } from '../hooks/useGameLoop';
 import { useSpeechAnswer, type SpeechAnswerState } from '../mobile/speech';
 import { HUD } from './HUD';
 import { TypeBar } from './TypeBar';
 
 export interface RunResult {
+  runId: string;
   score: number;
   wave: number;
   wpm: number;
@@ -110,6 +112,7 @@ export function GameScreen({
     prevConsumablesRef.current = { ...engineRef.current.state.powerups.consumables };
   }
   const engine = engineRef.current;
+  const [runId] = useState(createRunId); // one per engine, so one per run
 
   useEffect(() => {
     audio.start({
@@ -205,7 +208,7 @@ export function GameScreen({
       setTick((t) => t + 1);
       if (getEngineStatus() === 'gameover' && !endedRef.current) {
         endedRef.current = true;
-        onGameOver(toResult(engine.state));
+        onGameOver(toResult(engine.state, runId));
       }
     };
 
@@ -247,7 +250,7 @@ export function GameScreen({
   };
 
   // Quit / restart confirm — only warn when upgrades would be wasted.
-  const currentResult = () => toResult(engine.state);
+  const currentResult = () => toResult(engine.state, runId);
   const requestQuit = () => (upgradesActive ? setConfirmExit('quit') : onQuit(currentResult()));
   const requestRestart = () => (upgradesActive ? setConfirmExit('restart') : onRestart(currentResult()));
 
@@ -262,7 +265,7 @@ export function GameScreen({
     // the player on a frozen/black canvas.
     if (engine.state.status === 'gameover' && !endedRef.current) {
       endedRef.current = true;
-      onGameOver(toResult(engine.state));
+      onGameOver(toResult(engine.state, runId));
       return;
     }
 
@@ -799,8 +802,9 @@ function PowerupBar({
   );
 }
 
-function toResult(s: GameState): RunResult {
+function toResult(s: GameState, runId: string): RunResult {
   return {
+    runId,
     score: s.score,
     wave: s.wave,
     wpm: s.riddleMode ? 0 : s.maxWpm,

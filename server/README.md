@@ -46,7 +46,15 @@ keeps only the `guestId` (in `localStorage` under `dk.guestId`).
 ## Game logic owned by the server
 
 - **Run merge**: best score / WPM / accuracy / survival, cumulative kills, bosses,
-  coins, games played, and missed-word tallies (same rules as the old client code).
+  coins, and games played.
+- **Run coins**: the client reports them, and `RunEarnings` limits them to the most the
+  game could pay for that mode, difficulty, wave, and duration (250,000 per run at most).
+  Credited coins also use up real time (`runTimeUsedUntil`), so made-up runs cannot earn
+  faster than the fastest possible play. `RunEarnings` mirrors the rules in
+  `client/src/game`: when payouts rise there, raise it here and deploy the server first.
+- **Repeated runs**: a run is credited once per `runId`. Clients that send none are
+  matched on the run's contents. Each profile remembers its last 10 runs.
+- **Guest import**: at most 1,000,000 spendable coins, once, when the account is created.
 - **Upgrades**: purchase is authoritative here — it checks the level cap and coin
   cost, deducts coins, and (re)starts the 5-game upgrade lifespan. Finishing a run
   consumes one game; upgrades reset to zero when the lifespan runs out.

@@ -158,6 +158,7 @@ class ProfileServiceGuestImportTest {
     Stats stats = new Stats();
     stats.bestScore = Integer.MAX_VALUE;
     stats.totalCoins = Integer.MAX_VALUE;
+    stats.coinsEarned = 2_000_000;
     stats.bestAccuracy = 1_000;
     stats.gamesPlayed = Integer.MAX_VALUE;
 
@@ -180,7 +181,8 @@ class ProfileServiceGuestImportTest {
     assertTrue(service.bootstrapProfile(
         new ProfileService.Account("uid-1", "account-name", "player@example.com"), guest).imported());
     assertEquals(5_000_000, profile.stats.bestScore);
-    assertEquals(35_000_000, profile.stats.totalCoins);
+    assertEquals(26_000_000, profile.stats.totalCoins);
+    assertEquals(2_000_000, profile.stats.coinsEarned, "a lifetime record, not spendable");
     assertEquals(100, profile.stats.bestAccuracy);
     assertEquals(100_000, profile.stats.gamesPlayed);
     assertEquals(5, profile.upgrades.maxHealth);

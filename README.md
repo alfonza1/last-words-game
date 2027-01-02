@@ -47,7 +47,7 @@ A complete, deployed full-stack product, not a tutorial exercise. These are the 
 
 | | |
 | --- | --- |
-| **Server-authoritative anti-cheat** | Scores, coins, and purchases are recomputed and authorized on the backend against the verified user. The client can never grant itself currency or items. |
+| **Server-authoritative anti-cheat** | Purchases are priced and authorized on the backend against the verified user. Coins from a run are limited to what that run could have earned in real playing time, and each run pays once. |
 | **Keyless, multi-environment CI/CD** | GitHub Actions deploys to Google Cloud via Workload Identity Federation (OIDC), so no service-account keys live in the repo. GitFlow pipelines run `feature → develop → UAT` and `release → prod`, with test gates and a release-branch validator. |
 | **Stateless authentication** | Firebase ID tokens are verified against Google's public keys. There is no auth secret or session store on the server, so the API scales horizontally without shared state. |
 | **Scale-to-zero architecture** | The API (Cloud Run), database (Neon), and client (Cloudflare) all idle to roughly $0, with a hard cost ceiling set by `max-instances`. |
@@ -143,7 +143,7 @@ The Spring Boot service is the only application backend — it owns all data, lo
 
 ## How a run is saved
 
-The client renders and plays the game but is never trusted with the economy. Every score, coin, and purchase is recomputed and authorized on the server against the player's verified identity.
+The client plays the game and reports the result. The server does not replay the run, so it checks the report instead: coins are limited to the most that mode, difficulty, wave, and duration could pay, an account cannot earn faster than real time allows, and a repeated run is ignored. Scores are only capped at a fixed maximum.
 
 ```mermaid
 sequenceDiagram
@@ -159,7 +159,7 @@ sequenceDiagram
     P->>API: POST /api/profile/run  { score, wave, kills... }
     API->>API: FirebaseAuthFilter verifies JWT<br/>against Google public keys (cached)
     API->>API: RateLimitFilter (per-IP) + validation
-    API->>API: Recompute coins/score server-side<br/>(reject client-supplied currency)
+    API->>API: Ignore repeats, limit coins to what<br/>the run could have earned
     API->>DB: Persist profile + leaderboard (JPA, scoped to uid)
     DB-->>API: OK
     API-->>P: Updated, authoritative profile

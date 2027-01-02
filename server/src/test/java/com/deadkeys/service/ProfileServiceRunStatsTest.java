@@ -53,6 +53,6 @@ class ProfileServiceRunStatsTest {
   private static RunResult run(int score, int kills, int coins, boolean riddle) {
     return new RunResult(
         score, 3, 42, 96.5, 60_000,
-        kills, 0, 4, coins, "survival", "normal", riddle, riddle ? "riddles" : "typing");
+        kills, 0, 4, coins, "survival", "normal", riddle, riddle ? "riddles" : "typing", null);
   }
 }
