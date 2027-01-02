@@ -9,6 +9,12 @@ export function uid(prefix = 'e'): string {
   return `${prefix}_${idCounter}`;
 }
 
+/** Id that names one run on the server, so submitting it twice pays once. */
+export function createRunId(): string {
+  // randomUUID is missing in older browsers and on plain-http pages.
+  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }

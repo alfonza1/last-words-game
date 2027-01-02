@@ -314,6 +314,7 @@ export default function App() {
       const high = run.score > records.bestScore && run.score > 0;
       if (user) {
         const payload: RunPayload = {
+          runId: run.runId,
           score: run.score,
           wave: run.wave,
           wpm: run.wpm,

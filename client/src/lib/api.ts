@@ -27,6 +27,8 @@ export interface Profile {
 }
 
 export interface RunPayload {
+  /** Names this run; the server credits each id once. */
+  runId: string;
   score: number;
   wave: number;
   wpm: number;
