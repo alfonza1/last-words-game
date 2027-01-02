@@ -105,6 +105,18 @@ class ConcurrentProfileUpdateTest {
   }
 
   @RepeatedTest(ROUNDS)
+  void theSameRunSentSeveralTimesAtOnceIsCreditedOnce() throws Exception {
+    signInWithCoins(0);
+
+    List<Exception> failures = runTogether(
+        Collections.nCopies(SIMULTANEOUS_REQUESTS, () -> finishRun(70, "one-run")));
+
+    assertEquals(List.of(), failures);
+    assertEquals(70, saved().stats.totalCoins);
+    assertEquals(1, saved().stats.gamesPlayed);
+  }
+
+  @RepeatedTest(ROUNDS)
   void everyKindOfProfileWriteSurvivesTheOthers() throws Exception {
     int startingCoins = 20_000;
     signInWithCoins(startingCoins);
@@ -217,8 +229,12 @@ class ConcurrentProfileUpdateTest {
   }
 
   private Object finishRun(int coins) {
+    return finishRun(coins, UUID.randomUUID().toString());
+  }
+
+  private Object finishRun(int coins, String runId) {
     return controller.submitRun(request(), new RunResult(
-        300, 3, 42, 96.5, 60_000, 5, 0, 4, coins, "survival", "normal", false, "typing"));
+        300, 3, 42, 96.5, 60_000, 5, 0, 4, coins, "survival", "normal", false, "typing", runId));
   }
 
   private MockHttpServletRequest request() {

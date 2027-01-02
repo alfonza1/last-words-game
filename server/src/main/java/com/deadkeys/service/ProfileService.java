@@ -15,12 +15,16 @@ import com.deadkeys.model.Upgrades;
 import com.deadkeys.persistence.ProfileStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 /**
  * Domain logic for a player's profile: merging finished runs (with anti-cheat
@@ -54,27 +58,44 @@ public class ProfileService {
   private static final int MAX_KILLS = 200_000;
   private static final int MAX_BOSSES = 5_000;
   private static final int MAX_STREAK = 200_000;
-  private static final int MAX_COINS = 1_000_000;
-  private static final int MAX_IMPORTED_COINS = 10_000_000;
+  // About 26 hours of 100 WPM boss rush, the best-paying mode, without buying any
+  // maps or gear. A lower limit protects little: 430,000 already buys all of them.
+  private static final int MAX_IMPORTED_COINS = 1_000_000;
+  private static final int MAX_IMPORTED_COINS_EARNED = 10_000_000; // a lifetime record, not spendable
   private static final int MAX_IMPORTED_GAMES = 100_000;
   private static final int MAX_IMPORTED_KILLS = 20_000_000;
   private static final int MAX_IMPORTED_BOSSES = 500_000;
   private static final int MAX_IMPORTED_POWERUPS = 1_000;
 
+  // Playing time an account can save up while away, for earning run coins. It covers the
+  // fastest possible MAX_RUN_COINS run, so no single run is cut by it.
+  private static final long MAX_SAVED_RUN_TIME_MS = 90L * 60 * 1000;
+  // A repeat comes right after the original, so a short memory is enough.
+  private static final int REMEMBERED_RUNS = 10;
+  private static final int MAX_RUN_ID_LENGTH = 64;
+
   private final ProfileStore store;
   private final String grantUser;
   private final int grantCoins;
   private final int rewardCoins;
+  private final LongSupplier clock;
 
+  // @Autowired tells Spring which constructor to use; the other one is for tests.
+  @Autowired
   public ProfileService(
       ProfileStore store,
       @Value("${deadkeys.grantUser:}") String grantUser,
       @Value("${deadkeys.grantCoins:30000}") int grantCoins,
       @Value("${deadkeys.rewardCoins:50}") int rewardCoins) {
+    this(store, grantUser, grantCoins, rewardCoins, System::currentTimeMillis);
+  }
+
+  ProfileService(ProfileStore store, String grantUser, int grantCoins, int rewardCoins, LongSupplier clock) {
     this.store = store;
     this.grantUser = grantUser;
     this.grantCoins = grantCoins;
     this.rewardCoins = rewardCoins;
+    this.clock = clock;
   }
 
   /** The current account's profile (created on first sign-in), grant applied. */
@@ -178,14 +199,59 @@ public class ProfileService {
         profile.maps.size(), profile.cosmetics.size());
   }
 
-  /** Merge a finished (or abandoned) run into the profile + leaderboard. */
+  /**
+   * Merge a finished (or abandoned) run into the profile + leaderboard. Sending the same
+   * run again changes nothing.
+   */
   public AppliedRun applyRun(Account account, RunResult run) {
-    RunResult safe = clamp(run);
-    return update(account, profile -> new AppliedRun(profile, applyRun(profile, safe)));
+    String runId = identify(run);
+    RunResult plausible = clamp(run);
+    return update(account, profile -> {
+      if (profile.recentRunIds.contains(runId)) {
+        log.info("repeated run ignored uid={}", profile.guestId);
+        return new AppliedRun(profile, isBestRun(profile, plausible));
+      }
+      rememberRun(profile, runId);
+      RunResult safe = plausible.withCoins(payForRun(profile, plausible));
+      return new AppliedRun(profile, applyRun(profile, safe, plausible.coins()));
+    });
   }
 
-  private boolean applyRun(Profile profile, RunResult safe) {
-    Stats recordStats = safe.riddle() ? profile.riddleStats : profile.stats;
+  /** The client's id for the run. Older clients send none, so their run is named by its contents. */
+  private static String identify(RunResult run) {
+    String id = run.runId();
+    if (id != null && !id.isBlank() && id.length() <= MAX_RUN_ID_LENGTH) return id;
+    return UUID.nameUUIDFromBytes(run.toString().getBytes(StandardCharsets.UTF_8)).toString();
+  }
+
+  private static void rememberRun(Profile profile, String runId) {
+    profile.recentRunIds.add(runId);
+    while (profile.recentRunIds.size() > REMEMBERED_RUNS) profile.recentRunIds.remove(0);
+  }
+
+  private static boolean isBestRun(Profile profile, RunResult run) {
+    return run.score() > 0 && run.score() == recordsFor(profile, run).bestScore;
+  }
+
+  private static Stats recordsFor(Profile profile, RunResult run) {
+    return run.riddle() ? profile.riddleStats : profile.stats;
+  }
+
+  /**
+   * Decide how many of the claimed coins to pay, and use up the real time needed to earn
+   * them. A made-up run can claim any length, but an account only gets 24 hours a day.
+   */
+  private int payForRun(Profile profile, RunResult run) {
+    long now = clock.getAsLong();
+    long usedUntil = Math.max(profile.runTimeUsedUntil, now - MAX_SAVED_RUN_TIME_MS);
+    RunEarnings earnings = new RunEarnings(run);
+    int coins = Math.min(run.coins(), earnings.mostCoins(now - usedUntil));
+    profile.runTimeUsedUntil = usedUntil + earnings.fastestMsToEarn(coins);
+    return coins;
+  }
+
+  private boolean applyRun(Profile profile, RunResult safe, int claimedCoins) {
+    Stats recordStats = recordsFor(profile, safe);
     boolean isHighScore = safe.score() > recordStats.bestScore && safe.score() > 0;
     mergeStats(recordStats, safe);
     // Coins are one shared wallet even though the record panels are separate.
@@ -195,8 +261,8 @@ public class ProfileService {
     store.upsertLeaderboard(profile.guestId, new LeaderboardEntry(
         null, profile.name, safe.score(), safe.wave(), safe.wpm(),
         safe.accuracy(), safe.mode(), safe.difficulty(), safe.riddle(), safe.style(), 0));
-    log.info("run applied uid={} score={} wave={} kills={} coins+={} highScore={}",
-        profile.guestId, safe.score(), safe.wave(), safe.kills(), safe.coins(), isHighScore);
+    log.info("run applied uid={} score={} wave={} kills={} coins+={} claimed={} highScore={}",
+        profile.guestId, safe.score(), safe.wave(), safe.kills(), safe.coins(), claimedCoins, isHighScore);
     return isHighScore;
   }
 
@@ -227,8 +293,8 @@ public class ProfileService {
         clampInt(r.kills(), MAX_KILLS),
         clampInt(r.bossesDefeated(), MAX_BOSSES),
         clampInt(r.streak(), MAX_STREAK),
-        clampInt(r.coins(), MAX_COINS),
-        r.mode(), r.difficulty(), r.riddle(), r.style());
+        Math.max(0, r.coins()), // limited by payForRun
+        r.mode(), r.difficulty(), r.riddle(), r.style(), r.runId());
   }
 
   private static int clampInt(int v, int max) {
@@ -262,7 +328,7 @@ public class ProfileService {
     target.longestStreak = Math.max(target.longestStreak, clampInt(imported.longestStreak, MAX_STREAK));
     target.coinsEarned = cappedAdd(
         target.coinsEarned,
-        clampInt(imported.coinsEarned, MAX_IMPORTED_COINS),
+        clampInt(imported.coinsEarned, MAX_IMPORTED_COINS_EARNED),
         Integer.MAX_VALUE);
     target.totalCoins = cappedAdd(
         target.totalCoins,
@@ -521,6 +587,10 @@ public class ProfileService {
     }
     if (profile.powerups == null) {
       profile.powerups = new LinkedHashMap<>();
+      changed = true;
+    }
+    if (profile.recentRunIds == null) {
+      profile.recentRunIds = new ArrayList<>();
       changed = true;
     }
     if (profile.maps == null) {

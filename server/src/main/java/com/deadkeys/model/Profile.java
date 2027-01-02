@@ -35,6 +35,10 @@ public class Profile {
   public boolean granted = false;
   /** Epoch millis of the last rewarded-ad claim (cooldown to limit abuse). */
   public long lastRewardAt = 0;
+  /** The latest runs already counted, newest last, so a repeat is not paid again. */
+  public List<String> recentRunIds = new ArrayList<>();
+  /** Epoch millis up to which real time has already been used to earn run coins. */
+  public long runTimeUsedUntil = 0;
   /** True after local guest progress has been transferred into this account. */
   public boolean guestProgressImported = false;
 
