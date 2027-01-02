@@ -20,15 +20,26 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.function.Function;
 
 /**
  * Domain logic for a player's profile: merging finished runs (with anti-cheat
  * sanity caps), buying upgrades / maps / powerups, and the once-per-week rename.
  * Keeps the web layer thin and all rules in one place.
+ *
+ * <p>Every change takes the account, not a loaded profile, so its checks always run
+ * against the locked, current row (see {@link ProfileStore#updateProfile}).
  */
 @Service
 public class ProfileService {
+  /** The signed-in account, exactly as the verified auth token describes it. */
+  public record Account(String uid, String name, String email) {}
+
   public record ProfileBootstrap(Profile profile, boolean created, boolean imported) {}
+
+  public record AppliedRun(Profile profile, boolean isHighScore) {}
+
+  public record ClaimedReward(Profile profile, int coins) {}
 
   private static final Logger log = LoggerFactory.getLogger(ProfileService.class);
   private static final long USERNAME_COOLDOWN_MS = 7L * 24 * 60 * 60 * 1000; // once per week
@@ -67,8 +78,8 @@ public class ProfileService {
   }
 
   /** The current account's profile (created on first sign-in), grant applied. */
-  public Profile getOrCreate(String uid, String name, String email) {
-    return bootstrapProfile(uid, name, email, null).profile();
+  public Profile getOrCreate(Account account) {
+    return bootstrapProfile(account, null).profile();
   }
 
   /**
@@ -76,34 +87,54 @@ public class ProfileService {
    * is accepted only when this same request creates the server profile, so an
    * existing account can never absorb unrelated device-local guest data.
    */
-  public ProfileBootstrap bootstrapProfile(String uid, String name, String email, GuestProgressImport guest) {
-    ProfileStore.EnsuredProfile ensured = store.ensureProfile(uid, name, email);
-    Profile p = ensured.profile();
-    boolean changed = normalizeProfile(p);
+  public ProfileBootstrap bootstrapProfile(Account account, GuestProgressImport guest) {
+    ProfileStore.EnsuredProfile ensured = ensureProfile(account);
+    boolean importsGuest = ensured.created() && guest != null;
+    Profile profile = ensured.profile();
+    // Most loads change nothing, so only take the row lock when there is something to
+    // save. This copy was read without the lock: it decides, but is never written back.
+    if (bringUpToDate(profile, account) || importsGuest) {
+      profile = store.updateProfile(account.uid(), latest -> {
+        bringUpToDate(latest, account);
+        if (importsGuest) mergeGuestProgress(latest, guest);
+        return latest;
+      });
+    }
+    return new ProfileBootstrap(profile, ensured.created(), importsGuest);
+  }
+
+  /** Apply a change to the account's current profile as one atomic step. */
+  private <T> T update(Account account, Function<Profile, T> change) {
+    ensureProfile(account);
+    return store.updateProfile(account.uid(), profile -> {
+      bringUpToDate(profile, account);
+      return change.apply(profile);
+    });
+  }
+
+  private ProfileStore.EnsuredProfile ensureProfile(Account account) {
+    return store.ensureProfile(account.uid(), account.name(), account.email());
+  }
+
+  /** Backfills, email sync and the one-time grant. Reports whether anything changed. */
+  private boolean bringUpToDate(Profile profile, Account account) {
+    boolean changed = normalizeProfile(profile);
     // Keep the account email in sync with the verified token claim. This also
     // backfills profiles created before we captured it. Email is auth-controlled,
     // so it's only ever set from the token, never by the player.
-    if (email != null && !email.isBlank() && !email.equalsIgnoreCase(p.email)) {
-      p.email = email;
+    String email = account.email();
+    if (email != null && !email.isBlank() && !email.equalsIgnoreCase(profile.email)) {
+      profile.email = email;
       changed = true;
     }
-    if (!p.granted) {
-      maybeGrant(p);
-      changed = changed || p.granted;
+    if (!profile.granted) {
+      maybeGrant(profile);
+      changed = changed || profile.granted;
     }
-    boolean imported = false;
-    if (ensured.created() && guest != null) {
-      mergeGuestProgress(p, guest);
-      imported = true;
-      changed = true;
-    }
-    if (changed) store.save(p);
-    return new ProfileBootstrap(p, ensured.created(), imported);
+    return changed;
   }
 
   private void mergeGuestProgress(Profile profile, GuestProgressImport guest) {
-    normalizeProfile(profile);
-
     mergeImportedStats(profile.stats, guest.stats());
     mergeImportedStats(profile.riddleStats, guest.riddleStats());
     profile.riddleStats.highestWpm = 0;
@@ -148,9 +179,12 @@ public class ProfileService {
   }
 
   /** Merge a finished (or abandoned) run into the profile + leaderboard. */
-  public boolean applyRun(Profile profile, RunResult run) {
+  public AppliedRun applyRun(Account account, RunResult run) {
     RunResult safe = clamp(run);
-    normalizeProfile(profile);
+    return update(account, profile -> new AppliedRun(profile, applyRun(profile, safe)));
+  }
+
+  private boolean applyRun(Profile profile, RunResult safe) {
     Stats recordStats = safe.riddle() ? profile.riddleStats : profile.stats;
     boolean isHighScore = safe.score() > recordStats.bestScore && safe.score() > 0;
     mergeStats(recordStats, safe);
@@ -161,21 +195,23 @@ public class ProfileService {
     store.upsertLeaderboard(profile.guestId, new LeaderboardEntry(
         null, profile.name, safe.score(), safe.wave(), safe.wpm(),
         safe.accuracy(), safe.mode(), safe.difficulty(), safe.riddle(), safe.style(), 0));
-    store.save(profile);
     log.info("run applied uid={} score={} wave={} kills={} coins+={} highScore={}",
         profile.guestId, safe.score(), safe.wave(), safe.kills(), safe.coins(), isHighScore);
     return isHighScore;
   }
 
   /** Grant the rewarded-ad bonus (coins for watching an optional ad). */
-  public int claimReward(Profile profile) {
+  public ClaimedReward claimReward(Account account) {
+    return update(account, profile -> new ClaimedReward(profile, claimReward(profile)));
+  }
+
+  private int claimReward(Profile profile) {
     long now = System.currentTimeMillis();
     if (now - profile.lastRewardAt < REWARD_COOLDOWN_MS) {
       throw new BadRequestException("Reward not ready yet — play another match first.");
     }
     profile.lastRewardAt = now;
     profile.stats.totalCoins += rewardCoins;
-    store.save(profile);
     log.info("reward claimed uid={} coins+={}", profile.guestId, rewardCoins);
     return rewardCoins;
   }
@@ -291,28 +327,40 @@ public class ProfileService {
   }
 
   /** Buy one level of an upgrade. */
-  public void buyUpgrade(Profile profile, String key) {
+  public Profile buyUpgrade(Account account, String key) {
     if (key == null || key.isBlank()) throw new BadRequestException("upgrade key is required");
     UpgradeCatalog.Def def = UpgradeCatalog.find(key);
     if (def == null) throw new BadRequestException("unknown upgrade key: " + key);
+    return update(account, profile -> {
+      buyUpgrade(profile, def);
+      return profile;
+    });
+  }
 
+  private static void buyUpgrade(Profile profile, UpgradeCatalog.Def def) {
+    String key = def.key();
     int currentLevel = profile.upgrades.get(key);
     int costLevel = Math.min(currentLevel, def.maxLevel() - 1);
     int cost = UpgradeCatalog.cost(def, costLevel);
-    if (profile.stats.totalCoins < cost) throw new BadRequestException("not enough coins");
+    spendCoins(profile, cost);
 
     if (currentLevel < def.maxLevel()) {
       profile.upgrades.set(key, currentLevel + 1);
     }
-    profile.stats.totalCoins -= cost;
     profile.upgradeGames += UpgradeCatalog.LIFESPAN;
-    store.save(profile);
     log.info("upgrade bought uid={} key={} strength={} games={} cost={}",
         profile.guestId, key, profile.upgrades.get(key), profile.upgradeGames, cost);
   }
 
   /** Update the display name. Limited to once per week per account. */
-  public void setName(Profile profile, String name) {
+  public Profile setName(Account account, String name) {
+    return update(account, profile -> {
+      setName(profile, name);
+      return profile;
+    });
+  }
+
+  private void setName(Profile profile, String name) {
     long now = System.currentTimeMillis();
     if (profile.usernameChangedAt > 0 && now - profile.usernameChangedAt < USERNAME_COOLDOWN_MS) {
       long days = Math.max(1, (USERNAME_COOLDOWN_MS - (now - profile.usernameChangedAt)) / (24L * 60 * 60 * 1000));
@@ -326,44 +374,48 @@ public class ProfileService {
     profile.name = name;
     profile.usernameChangedAt = now;
     maybeGrant(profile);
-    store.save(profile);
   }
 
   /** Buy a map theme. */
-  public void buyMap(Profile profile, String mapId) {
+  public Profile buyMap(Account account, String mapId) {
     MapCatalog.Def def = MapCatalog.find(mapId);
     if (def == null) throw new BadRequestException("unknown map");
-    if (profile.maps.contains(mapId)) return; // already owned — no-op
-    if (profile.stats.totalCoins < def.cost()) throw new BadRequestException("not enough coins");
-    profile.stats.totalCoins -= def.cost();
-    profile.maps.add(mapId);
-    store.save(profile);
-    log.info("map bought uid={} map={} cost={}", profile.guestId, mapId, def.cost());
+    return update(account, profile -> {
+      if (profile.maps.contains(mapId)) return profile; // already owned — no-op
+      spendCoins(profile, def.cost());
+      profile.maps.add(mapId);
+      log.info("map bought uid={} map={} cost={}", profile.guestId, mapId, def.cost());
+      return profile;
+    });
+  }
+
+  private static void spendCoins(Profile profile, int cost) {
+    if (profile.stats.totalCoins < cost) throw new BadRequestException("not enough coins");
+    profile.stats.totalCoins -= cost;
   }
 
   /** Buy a permanent outfit or accessory. */
-  public void buyCosmetic(Profile profile, String key) {
+  public Profile buyCosmetic(Account account, String key) {
     CharacterCatalog.Def def = CharacterCatalog.find(key);
     if (def == null) throw new BadRequestException("unknown cosmetic");
-    normalizeProfile(profile);
-    if (profile.cosmetics.contains(key)) return;
-    if (profile.stats.totalCoins < def.cost()) throw new BadRequestException("not enough coins");
-    profile.stats.totalCoins -= def.cost();
-    profile.cosmetics.add(key);
-    store.save(profile);
-    log.info("cosmetic bought uid={} key={} cost={}", profile.guestId, key, def.cost());
+    return update(account, profile -> {
+      if (profile.cosmetics.contains(key)) return profile; // already owned — no-op
+      spendCoins(profile, def.cost());
+      profile.cosmetics.add(key);
+      log.info("cosmetic bought uid={} key={} cost={}", profile.guestId, key, def.cost());
+      return profile;
+    });
   }
 
   /** Equip a complete validated survivor appearance. */
-  public void equipCharacter(
-      Profile profile,
+  public Profile equipCharacter(
+      Account account,
       String skinTone,
       String hair,
       String hairColor,
       String expression,
       String outfit,
       String accessory) {
-    normalizeProfile(profile);
     if (!CharacterCatalog.SKIN_TONES.contains(skinTone)) throw new BadRequestException("unknown skin tone");
     if (!CharacterCatalog.HAIR_STYLES.contains(hair)) throw new BadRequestException("unknown hair style");
     if (!CharacterCatalog.HAIR_COLORS.contains(hairColor)) throw new BadRequestException("unknown hair color");
@@ -378,18 +430,19 @@ public class ProfileService {
     if (accessoryDef == null || !CharacterCatalog.ACCESSORY.equals(accessoryDef.slot())) {
       throw new BadRequestException("unknown accessory");
     }
-    if (!ownsCosmetic(profile, outfitDef) || !ownsCosmetic(profile, accessoryDef)) {
-      throw new BadRequestException("cosmetic is not owned");
-    }
-
-    profile.character.skinTone = skinTone;
-    profile.character.hair = hair;
-    profile.character.hairColor = hairColor;
-    profile.character.expression = safeExpression;
-    profile.character.outfit = outfit;
-    profile.character.accessory = accessory;
-    store.save(profile);
-    log.info("character equipped uid={} outfit={} accessory={}", profile.guestId, outfit, accessory);
+    return update(account, profile -> {
+      if (!ownsCosmetic(profile, outfitDef) || !ownsCosmetic(profile, accessoryDef)) {
+        throw new BadRequestException("cosmetic is not owned");
+      }
+      profile.character.skinTone = skinTone;
+      profile.character.hair = hair;
+      profile.character.hairColor = hairColor;
+      profile.character.expression = safeExpression;
+      profile.character.outfit = outfit;
+      profile.character.accessory = accessory;
+      log.info("character equipped uid={} outfit={} accessory={}", profile.guestId, outfit, accessory);
+      return profile;
+    });
   }
 
   private static boolean ownsCosmetic(Profile profile, CharacterCatalog.Def def) {
@@ -397,29 +450,33 @@ public class ProfileService {
   }
 
   /** Buy one charge of a consumable powerup. */
-  public void buyPowerup(Profile profile, String key) {
+  public Profile buyPowerup(Account account, String key) {
     PowerupCatalog.Def def = PowerupCatalog.find(key);
     if (def == null) throw new BadRequestException("unknown powerup");
-    if (profile.stats.totalCoins < def.cost()) throw new BadRequestException("not enough coins");
-    profile.stats.totalCoins -= def.cost();
-    profile.powerups.merge(key, 1, Integer::sum);
-    store.save(profile);
-    log.info("powerup bought uid={} key={} cost={}", profile.guestId, key, def.cost());
+    return update(account, profile -> {
+      spendCoins(profile, def.cost());
+      profile.powerups.merge(key, 1, Integer::sum);
+      log.info("powerup bought uid={} key={} cost={}", profile.guestId, key, def.cost());
+      return profile;
+    });
   }
 
   /** Add coins from a completed coin-pack purchase (called after payment). */
-  public void grantCoins(Profile profile, int coins) {
-    profile.stats.totalCoins += coins;
-    store.save(profile);
-    log.info("coins granted uid={} coins+={}", profile.guestId, coins);
+  public Profile grantCoins(String uid, int coins) {
+    return store.updateProfile(uid, profile -> {
+      profile.stats.totalCoins += coins;
+      log.info("coins granted uid={} coins+={}", uid, coins);
+      return profile;
+    });
   }
 
   /** Spend one charge of a consumable powerup (used in-game). No-op if none owned. */
-  public void usePowerup(Profile profile, String key) {
-    int have = profile.powerups.getOrDefault(key, 0);
-    if (have <= 0) return;
-    profile.powerups.put(key, have - 1);
-    store.save(profile);
+  public Profile usePowerup(Account account, String key) {
+    return update(account, profile -> {
+      int have = profile.powerups.getOrDefault(key, 0);
+      if (have > 0) profile.powerups.put(key, have - 1);
+      return profile;
+    });
   }
 
   /**
@@ -427,7 +484,7 @@ public class ProfileService {
    * to every account once when DEADKEYS_GRANT_USER is "*" (handy for local/dev
    * testing where you don't want to match an exact username).
    */
-  public void maybeGrant(Profile profile) {
+  private void maybeGrant(Profile profile) {
     if (profile.granted) return;
     if (grantUser == null || grantUser.isBlank()) return;
     if (!"*".equals(grantUser) && !grantUser.equalsIgnoreCase(profile.name)) return;

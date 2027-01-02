@@ -1,5 +1,6 @@
 package com.deadkeys.persistence;
 
+import com.deadkeys.exception.NotFoundException;
 import com.deadkeys.model.Dtos.LeaderboardEntry;
 import com.deadkeys.model.Profile;
 import com.deadkeys.persistence.entity.LeaderboardEntity;
@@ -7,12 +8,15 @@ import com.deadkeys.persistence.entity.ProfileEntity;
 import com.deadkeys.persistence.repository.LeaderboardRepository;
 import com.deadkeys.persistence.repository.ProfileRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Random;
+import java.util.function.Function;
 
 /**
  * Data-access facade over the JPA repositories. Profiles are (de)serialized to
@@ -53,8 +57,12 @@ public class ProfileStore {
         .anyMatch(e -> !e.id.equals(exceptId));
   }
 
-  /** Get the profile for this account id, reporting whether this call created it. */
-  @Transactional
+  /**
+   * Get the profile for this account id, reporting whether this call created it.
+   * When two first requests race, one creates the row and the other loads it. That
+   * needs the losing insert to fail alone, hence no surrounding transaction.
+   */
+  @Transactional(propagation = Propagation.NEVER)
   public EnsuredProfile ensureProfile(String id, String name, String email) {
     Profile existing = findProfile(id);
     if (existing != null) return new EnsuredProfile(existing, false);
@@ -65,13 +73,33 @@ public class ProfileStore {
     String handle = !trimmed.isEmpty() ? trimmed : randomHandle();
     Profile p = new Profile(id, handle);
     p.email = email;
-    save(p);
-    return new EnsuredProfile(p, true);
+    try {
+      profiles.insert(p.guestId, p.name, p.email, serialize(p));
+      return new EnsuredProfile(p, true);
+    } catch (DataIntegrityViolationException e) {
+      Profile createdMeanwhile = findProfile(id);
+      if (createdMeanwhile == null) throw e;
+      return new EnsuredProfile(createdMeanwhile, false);
+    }
   }
 
+  /**
+   * The only way to change a saved profile: read it, apply {@code change} and save it
+   * as one atomic step under the profile's row lock. If {@code change} throws, nothing
+   * is saved. Never write back a profile that was loaded outside this method, because
+   * that silently undoes whatever another request saved in between.
+   */
   @Transactional
-  public void save(Profile p) {
-    profiles.save(new ProfileEntity(p.guestId, p.name, p.email, serialize(p)));
+  public <T> T updateProfile(String id, Function<Profile, T> change) {
+    ProfileEntity row = profiles.findByIdForUpdate(id)
+        .orElseThrow(() -> new NotFoundException("no profile for this account"));
+    Profile profile = deserialize(row);
+    T result = change.apply(profile);
+    row.name = profile.name;
+    row.email = profile.email;
+    row.json = serialize(profile);
+    profiles.save(row);
+    return result;
   }
 
   /**

@@ -71,10 +71,7 @@ public class ApiController {
 
   @PostMapping("/api/profile/bootstrap")
   public Object bootstrapProfile(HttpServletRequest req, @RequestBody(required = false) GuestProgressImport guest) {
-    String uid = currentUid(req);
-    String name = (String) req.getAttribute(FirebaseAuthFilter.NAME_ATTR);
-    String email = (String) req.getAttribute(FirebaseAuthFilter.EMAIL_ATTR);
-    ProfileService.ProfileBootstrap result = profileService.bootstrapProfile(uid, name, email, guest);
+    ProfileService.ProfileBootstrap result = profileService.bootstrapProfile(account(req), guest);
     return json(
         "profile", result.profile(),
         "created", result.created(),
@@ -83,63 +80,49 @@ public class ApiController {
 
   @PostMapping("/api/profile/run")
   public Object submitRun(HttpServletRequest req, @RequestBody RunResult run) {
-    Profile profile = current(req);
-    boolean isHighScore = profileService.applyRun(profile, run);
-    return json("profile", profile, "isHighScore", isHighScore);
+    ProfileService.AppliedRun applied = profileService.applyRun(account(req), run);
+    return json("profile", applied.profile(), "isHighScore", applied.isHighScore());
   }
 
   @PostMapping("/api/profile/buy")
   public Object buyUpgrade(HttpServletRequest req, @RequestBody(required = false) Map<String, Object> body) {
-    Profile profile = current(req);
-    profileService.buyUpgrade(profile, readString(body, "key"));
-    return json("profile", profile);
+    return json("profile", profileService.buyUpgrade(account(req), readString(body, "key")));
   }
 
   @PostMapping("/api/profile/name")
   public Object setName(HttpServletRequest req, @RequestBody(required = false) Map<String, Object> body) {
-    Profile profile = current(req);
     String raw = readString(body, "name");
     String name = raw == null ? "" : raw.trim();
     if (name.length() < 2 || name.length() > 20) {
       throw new BadRequestException("Username must be 2–20 characters.");
     }
-    profileService.setName(profile, name);
-    return json("profile", profile);
+    return json("profile", profileService.setName(account(req), name));
   }
 
   @PostMapping("/api/profile/buy-powerup")
   public Object buyPowerup(HttpServletRequest req, @RequestBody(required = false) Map<String, Object> body) {
-    Profile profile = current(req);
-    profileService.buyPowerup(profile, readString(body, "key"));
-    return json("profile", profile);
+    return json("profile", profileService.buyPowerup(account(req), readString(body, "key")));
   }
 
   @PostMapping("/api/profile/use-powerup")
   public Object usePowerup(HttpServletRequest req, @RequestBody(required = false) Map<String, Object> body) {
-    Profile profile = current(req);
-    profileService.usePowerup(profile, readString(body, "key"));
-    return json("profile", profile);
+    return json("profile", profileService.usePowerup(account(req), readString(body, "key")));
   }
 
   @PostMapping("/api/profile/buy-map")
   public Object buyMap(HttpServletRequest req, @RequestBody(required = false) Map<String, Object> body) {
-    Profile profile = current(req);
-    profileService.buyMap(profile, readString(body, "mapId"));
-    return json("profile", profile);
+    return json("profile", profileService.buyMap(account(req), readString(body, "mapId")));
   }
 
   @PostMapping("/api/profile/buy-cosmetic")
   public Object buyCosmetic(HttpServletRequest req, @RequestBody(required = false) Map<String, Object> body) {
-    Profile profile = current(req);
-    profileService.buyCosmetic(profile, readString(body, "key"));
-    return json("profile", profile);
+    return json("profile", profileService.buyCosmetic(account(req), readString(body, "key")));
   }
 
   @PostMapping("/api/profile/equip-character")
   public Object equipCharacter(HttpServletRequest req, @RequestBody(required = false) Map<String, Object> body) {
-    Profile profile = current(req);
-    profileService.equipCharacter(
-        profile,
+    Profile profile = profileService.equipCharacter(
+        account(req),
         readString(body, "skinTone"),
         readString(body, "hair"),
         readString(body, "hairColor"),
@@ -151,9 +134,8 @@ public class ApiController {
 
   @PostMapping("/api/profile/reward")
   public Object claimReward(HttpServletRequest req) {
-    Profile profile = current(req);
-    int coins = profileService.claimReward(profile);
-    return json("profile", profile, "reward", coins);
+    ProfileService.ClaimedReward claimed = profileService.claimReward(account(req));
+    return json("profile", claimed.profile(), "reward", claimed.coins());
   }
 
   /**
@@ -191,16 +173,16 @@ public class ApiController {
 
   /** The authenticated account's profile (the auth filter guarantees a uid). */
   private Profile current(HttpServletRequest req) {
-    String uid = currentUid(req);
-    String name = (String) req.getAttribute(FirebaseAuthFilter.NAME_ATTR);
-    String email = (String) req.getAttribute(FirebaseAuthFilter.EMAIL_ATTR);
-    return profileService.getOrCreate(uid, name, email);
+    return profileService.getOrCreate(account(req));
   }
 
-  private String currentUid(HttpServletRequest req) {
+  private static ProfileService.Account account(HttpServletRequest req) {
     String uid = (String) req.getAttribute(FirebaseAuthFilter.UID_ATTR);
     if (uid == null) throw new NotFoundException("no authenticated account");
-    return uid;
+    return new ProfileService.Account(
+        uid,
+        (String) req.getAttribute(FirebaseAuthFilter.NAME_ATTR),
+        (String) req.getAttribute(FirebaseAuthFilter.EMAIL_ATTR));
   }
 
   private static String readString(Map<String, Object> body, String key) {

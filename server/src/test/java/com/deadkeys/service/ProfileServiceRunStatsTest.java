@@ -2,28 +2,28 @@ package com.deadkeys.service;
 
 import com.deadkeys.model.Dtos.RunResult;
 import com.deadkeys.model.Profile;
-import com.deadkeys.persistence.ProfileStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
 
 class ProfileServiceRunStatsTest {
   private ProfileService service;
   private Profile profile;
+  private ProfileService.Account account;
 
   @BeforeEach
   void setup() {
-    service = new ProfileService(mock(ProfileStore.class), "", 0, 50);
     profile = new Profile("uid-1", "tester");
     profile.stats.totalCoins = 100;
+    service = new ProfileService(StoredProfile.storeHolding(profile), "", 0, 50);
+    account = StoredProfile.accountOf(profile);
   }
 
   @Test
   void riddleRunsUseSeparateRecordsAndCreditTheSharedWallet() {
-    boolean highScore = service.applyRun(profile, run(500, 8, 20, true));
+    boolean highScore = service.applyRun(account, run(500, 8, 20, true)).isHighScore();
 
     assertTrue(highScore);
     assertEquals(0, profile.stats.bestScore);
@@ -39,7 +39,7 @@ class ProfileServiceRunStatsTest {
 
   @Test
   void typingRunsDoNotChangeRiddleRecords() {
-    service.applyRun(profile, run(300, 2, 10, false));
+    service.applyRun(account, run(300, 2, 10, false));
 
     assertEquals(300, profile.stats.bestScore);
     assertEquals("typing", profile.stats.bestMode);
